@@ -5,21 +5,14 @@ import com.typewritermc.mythicmobs.MythicMobsExtension
 import org.bukkit.Bukkit
 import org.bukkit.NamespacedKey
 import org.bukkit.entity.Entity
-import org.bukkit.entity.LivingEntity
-import org.bukkit.entity.Mob
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
-import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDeathEvent
-import org.bukkit.event.entity.EntityTargetLivingEntityEvent
 import io.lumine.mythic.bukkit.events.MythicMobSpawnEvent
 import io.lumine.mythic.bukkit.events.MythicMobDeathEvent
-import io.lumine.mythic.api.mobs.MythicMob
-import io.lumine.mythic.bukkit.MythicBukkit
 import org.bukkit.event.player.PlayerChangedWorldEvent
-import org.bukkit.event.player.PlayerInteractAtEntityEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerRespawnEvent
 import org.bukkit.persistence.PersistentDataType
@@ -27,19 +20,18 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Manages selective visibility of MythicMob entities.
+ * Owns who may see each restricted MythicMob entity.
  *
- * Entities can be tagged as visible only to a specific set of players (a "visibility group").
- * This service handles:
- * - Showing/hiding entities based on group membership
- * - Blocking entity targeting of players not in the group
- * - Blocking damage between entities and non-group players (both directions)
- * - Blocking player interactions with non-visible entities
+ * The cache maps an entity to the players allowed to see it. Everything that depends on visibility reads
+ * it: targeting, damage and interaction ([MythicMobVisibilityGuard]), sounds and particles
+ * ([MythicMobPacketFilter]). The cache is written by [MythicMobVisibilityRules], which recomputes the
+ * allowed players of mobs spawned under a rule, and by the legacy fixed-set operations of this service.
  *
- * Sound and particle isolation is handled separately by [MythicMobPacketFilter] using PacketEvents.
+ * Reads happen from Netty threads, so a cached set is never mutated: it is replaced as a whole.
  */
 object MythicMobVisibilityService : Listener {
 
+    /** Fixed set of players written by versions before visibility criteria. Still read, never rewritten. */
     private val VISIBLE_TO_KEY = NamespacedKey("typewriter", "visible_to_group")
     private val plugin by lazy { Bukkit.getPluginManager().getPlugin("TypeWriter")!! }
 
@@ -47,7 +39,7 @@ object MythicMobVisibilityService : Listener {
      * In-memory cache for fast lookups. Maps entity UUID → set of allowed player UUIDs.
      * PDC is used for persistence/recovery; this cache avoids PDC reads on hot paths.
      */
-    private val visibilityCache = ConcurrentHashMap<UUID, MutableSet<UUID>>()
+    private val visibilityCache = ConcurrentHashMap<UUID, Set<UUID>>()
 
     /**
      * Thread-safe cache of restricted entity locations to avoid main-thread checks
@@ -60,38 +52,44 @@ object MythicMobVisibilityService : Listener {
      */
     private val restrictedIdsToUuids = ConcurrentHashMap<Int, UUID>()
 
-    init {
-        // Periodically update locations of restricted entities
-        FoliaScheduler.runSyncTimer(1L, 1L) {
+    /** Inverse of [restrictedIdsToUuids], so a removal is O(1) instead of a scan of every restricted entity. */
+    private val restrictedUuidsToIds = ConcurrentHashMap<UUID, Int>()
+
+    private var locationTask: FoliaScheduler.SchedulerTask? = null
+
+    /** Starts the periodic refresh of restricted entity locations. Paired with [stop]. */
+    fun start() {
+        stop()
+        locationTask = FoliaScheduler.runSyncTimer(1L, 1L) {
             visibilityCache.keys.forEach { uuid ->
                 val entity = Bukkit.getEntity(uuid) ?: return@forEach
                 restrictedEntityLocations[uuid] = entity.location
                 restrictedIdsToUuids[entity.entityId] = uuid
+                restrictedUuidsToIds[uuid] = entity.entityId
             }
         }
+    }
+
+    /** Stops the refresh and forgets every cached restriction, so a reloaded extension starts clean. */
+    fun stop() {
+        locationTask?.cancel()
+        locationTask = null
+        visibilityCache.clear()
+        restrictedEntityLocations.clear()
+        restrictedIdsToUuids.clear()
+        restrictedUuidsToIds.clear()
     }
 
     // ─── Public API ──────────────────────────────────────────────────────────────
 
     /**
-     * Tags an entity as visible only to the specified players.
-     * The entity MUST already have [Entity.isVisibleByDefault] set to `false`
-     * and each target player must have called [Player.showEntity] before this.
+     * Tags an entity as visible only to the specified players, as a fixed set.
+     * Rules with criteria or live groups go through [MythicMobVisibilityRules] instead.
      */
     fun setVisibleOnlyTo(entity: Entity, players: Collection<Player>) {
-        val uuids = players.map { it.uniqueId }.toMutableSet()
-        visibilityCache[entity.uniqueId] = uuids
+        val uuids = players.mapTo(HashSet()) { it.uniqueId }
         persistGroup(entity, uuids)
-
-        // Enforce: hide from everyone, show only to group
-        entity.isVisibleByDefault = false
-        Bukkit.getOnlinePlayers().forEach { online ->
-            if (online.uniqueId in uuids) {
-                online.showEntity(plugin, entity)
-            } else {
-                online.hideEntity(plugin, entity)
-            }
-        }
+        applyAllowed(entity, uuids)
     }
 
     /** Convenience: single-player visibility. */
@@ -99,10 +97,24 @@ object MythicMobVisibilityService : Listener {
         setVisibleOnlyTo(entity, listOf(player))
     }
 
+    /**
+     * Makes exactly [allowed] able to see [entity]: shows it to the newly allowed players and hides it from
+     * the ones that are not allowed any more. The first call also turns off visibility by default.
+     */
+    fun applyAllowed(entity: Entity, allowed: Set<UUID>) {
+        val allowedCopy = allowed.toSet()
+        val previous = visibilityCache.put(entity.uniqueId, allowedCopy)
+        val onlineIds = if (previous == null) Bukkit.getOnlinePlayers().map { it.uniqueId } else emptyList()
+        val change = diffVisibility(previous, allowedCopy, onlineIds)
+
+        if (previous == null) entity.isVisibleByDefault = false
+        change.toShow.forEach { Bukkit.getPlayer(it)?.showEntity(plugin, entity) }
+        change.toHide.forEach { Bukkit.getPlayer(it)?.hideEntity(plugin, entity) }
+    }
+
     /** Check whether [player] is allowed to see [entity]. */
     fun isVisibleTo(entity: Entity, player: Player): Boolean {
-        val group = visibilityCache[entity.uniqueId] ?: return true // No restriction
-        return player.uniqueId in group
+        return isVisibleTo(entity.uniqueId, player.uniqueId)
     }
 
     /** Returns the set of player UUIDs that may see [entity], or null if unrestricted. */
@@ -117,8 +129,8 @@ object MythicMobVisibilityService : Listener {
 
     /** Adds a player to the visibility group of an entity. */
     fun addVisiblePlayer(entity: Entity, player: Player) {
-        val group = visibilityCache.getOrPut(entity.uniqueId) { mutableSetOf() }
-        group.add(player.uniqueId)
+        val group = (visibilityCache[entity.uniqueId] ?: emptySet()) + player.uniqueId
+        visibilityCache[entity.uniqueId] = group
         persistGroup(entity, group)
         player.showEntity(plugin, entity)
     }
@@ -126,24 +138,36 @@ object MythicMobVisibilityService : Listener {
     /** Removes a player from the visibility group. */
     fun removeVisiblePlayer(entity: Entity, player: Player) {
         val group = visibilityCache[entity.uniqueId] ?: return
-        group.remove(player.uniqueId)
-        persistGroup(entity, group)
+        val remaining = group - player.uniqueId
+        visibilityCache[entity.uniqueId] = remaining
+        persistGroup(entity, remaining)
         player.hideEntity(plugin, entity)
     }
 
-    /** Clears all visibility restrictions on an entity. */
+    /** Clears all visibility restrictions on an entity and shows it again to everybody. */
     fun clearRestriction(entity: Entity) {
         visibilityCache.remove(entity.uniqueId)
         entity.persistentDataContainer.remove(VISIBLE_TO_KEY)
         entity.isVisibleByDefault = true
+        Bukkit.getOnlinePlayers().forEach { it.showEntity(plugin, entity) }
     }
 
     /** Called when a tracked entity is removed from the world. */
     fun onEntityRemoved(entityUuid: UUID) {
         visibilityCache.remove(entityUuid)
         restrictedEntityLocations.remove(entityUuid)
-        // Clean up ID mapping (less efficient but safer to avoid stale IDs)
-        restrictedIdsToUuids.values.removeIf { it == entityUuid }
+        restrictedUuidsToIds.remove(entityUuid)?.let { restrictedIdsToUuids.remove(it, entityUuid) }
+    }
+
+    /**
+     * Puts back the fixed viewer set a mob saved before it unloaded, when it has one and no live rule
+     * handles it. Returns true when the mob is restricted by such a set.
+     */
+    fun restoreLegacyRestriction(entity: Entity): Boolean {
+        if (visibilityCache.containsKey(entity.uniqueId)) return true
+        val saved = loadGroupFromPDC(entity) ?: return false
+        applyAllowed(entity, saved)
+        return true
     }
 
     // ─── Event Handlers: Visibility Refresh ──────────────────────────────────────
@@ -169,26 +193,26 @@ object MythicMobVisibilityService : Listener {
     fun onMythicMobSpawn(event: MythicMobSpawnEvent) {
         val entity = event.entity
         val mob = event.mob
-        
+
         // Check if already handled by SpawnMobAction
         if (isRestricted(entity)) return
-        
+
         // Auto-isolation settings from MythicMob config
         // Example in Mob YML:
         //   Options:
         //     VisibilityGroup: nearby
         val groupOption = mob.type.config.getString("Options.VisibilityGroup")
-        
+
         val reason = event.spawnReason
         val reasonName = reason.toString() // Use string to be safe with enum naming
-        if (groupOption?.equals("nearby", ignoreCase = true) == true || 
-            reasonName == "NATURAL" || 
-            reasonName == "RANDOM" || 
+        if (groupOption?.equals("nearby", ignoreCase = true) == true ||
+            reasonName == "NATURAL" ||
+            reasonName == "RANDOM" ||
             reasonName == "RANDOM_SPAWN") {
-            
+
             val world = entity.world
             val nearestPlayer = world.players.minByOrNull { it.location.distanceSquared(entity.location) }
-            
+
             if (nearestPlayer != null && nearestPlayer.location.distanceSquared(entity.location) < 100 * 100) {
                 setVisibleOnlyTo(entity, nearestPlayer)
                 MythicMobsExtension.logger.info("[MythicMobs] Auto-isolated spawn ${mob.type.internalName} to ${nearestPlayer.name} (Reason: $reason, Option: $groupOption)")
@@ -204,84 +228,6 @@ object MythicMobVisibilityService : Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     fun onEntityDeath(event: EntityDeathEvent) {
         onEntityRemoved(event.entity.uniqueId)
-    }
-
-    // ─── Event Handlers: Targeting ───────────────────────────────────────────────
-
-    /**
-     * Prevent restricted mobs from targeting players who are NOT in their visibility group.
-     */
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onEntityTarget(event: EntityTargetLivingEntityEvent) {
-        val target = event.target as? Player ?: return
-        val entity = event.entity
-        if (!isRestricted(entity)) return
-        if (!isVisibleTo(entity, target)) {
-            event.isCancelled = true
-        }
-    }
-
-    // ─── Event Handlers: Damage ──────────────────────────────────────────────────
-
-    /**
-     * Block damage in BOTH directions between restricted entities and non-group players:
-     * - Mob → Player: mob cannot hurt players who don't see it
-     * - Player → Mob: player cannot hurt mobs they can't see
-     */
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onEntityDamageByEntity(event: EntityDamageByEntityEvent) {
-        val damager = event.damager
-        val victim = event.entity
-
-        // Case 1: Restricted entity attacks a player
-        if (victim is Player && isRestricted(damager)) {
-            if (!isVisibleTo(damager, victim)) {
-                event.isCancelled = true
-                return
-            }
-        }
-
-        // Case 2: Player attacks a restricted entity
-        if (damager is Player && isRestricted(victim)) {
-            if (!isVisibleTo(victim, damager)) {
-                event.isCancelled = true
-                return
-            }
-        }
-
-        // Case 3: Projectile from a player hits a restricted entity (or vice versa)
-        if (damager is org.bukkit.entity.Projectile) {
-            val shooter = damager.shooter
-            if (shooter is Player && isRestricted(victim)) {
-                if (!isVisibleTo(victim, shooter)) {
-                    event.isCancelled = true
-                    return
-                }
-            }
-        }
-        if (victim is Player && damager is org.bukkit.entity.Projectile) {
-            val shooter = damager.shooter
-            if (shooter is Entity && isRestricted(shooter)) {
-                if (!isVisibleTo(shooter, victim)) {
-                    event.isCancelled = true
-                    return
-                }
-            }
-        }
-    }
-
-    // ─── Event Handlers: Interaction ─────────────────────────────────────────────
-
-    /**
-     * Block right-click interactions with restricted entities from non-group players.
-     */
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onPlayerInteractAtEntity(event: PlayerInteractAtEntityEvent) {
-        val entity = event.rightClicked
-        if (!isRestricted(entity)) return
-        if (!isVisibleTo(entity, event.player)) {
-            event.isCancelled = true
-        }
     }
 
     // ─── Internal Helpers ────────────────────────────────────────────────────────
@@ -320,7 +266,7 @@ object MythicMobVisibilityService : Listener {
         val pdcGroup = loadGroupFromPDC(entity)
         if (pdcGroup != null) {
             // Restore cache
-            visibilityCache[entity.uniqueId] = pdcGroup.toMutableSet()
+            visibilityCache[entity.uniqueId] = pdcGroup
             if (player.uniqueId in pdcGroup) {
                 player.showEntity(plugin, entity)
             } else {
@@ -335,13 +281,7 @@ object MythicMobVisibilityService : Listener {
     }
 
     fun loadGroupFromPDC(entity: Entity): Set<UUID>? {
-        val raw = entity.persistentDataContainer.get(VISIBLE_TO_KEY, PersistentDataType.STRING) ?: return null
-        if (raw.isBlank()) return null
-        return try {
-            raw.split(",").map { UUID.fromString(it.trim()) }.toSet()
-        } catch (_: IllegalArgumentException) {
-            null
-        }
+        return LegacyViewers.parse(entity.persistentDataContainer.get(VISIBLE_TO_KEY, PersistentDataType.STRING))
     }
 
     /**
@@ -379,4 +319,7 @@ object MythicMobVisibilityService : Listener {
         val uuid = restrictedIdsToUuids[entityId] ?: return true
         return isVisibleTo(uuid, playerUuid)
     }
+
+    /** The allowed viewers of an entity by UUID, or null when it is not restricted. Safe from any thread. */
+    fun allowedViewers(entityUuid: UUID): Set<UUID>? = visibilityCache[entityUuid]
 }

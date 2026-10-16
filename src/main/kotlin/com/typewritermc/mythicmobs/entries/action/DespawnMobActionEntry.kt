@@ -3,7 +3,11 @@ package com.typewritermc.mythicmobs.entries.action
 import com.typewritermc.core.books.pages.Colors
 import com.typewritermc.core.entries.Ref
 import com.typewritermc.core.extension.annotations.Entry
+import com.typewritermc.core.extension.annotations.Help
 import com.typewritermc.core.extension.annotations.Placeholder
+import com.typewritermc.mythicmobs.services.DespawnScope
+import com.typewritermc.mythicmobs.services.MythicMobVisibilityService
+import com.typewritermc.mythicmobs.services.removes
 import com.typewritermc.core.utils.launch
 import com.typewritermc.engine.paper.entry.Criteria
 import com.typewritermc.engine.paper.entry.Modifier
@@ -34,18 +38,23 @@ class DespawnMobActionEntry(
     override val triggers: List<Ref<TriggerableEntry>> = emptyList(),
     @Placeholder
     val mobName: Var<String> = ConstVar(""),
+    @Help("Which mobs of this type are removed. ALL removes every one, including the ones hidden from the triggering player. VISIBLE_TO_PLAYER removes only the ones the triggering player is allowed to see, so the mobs of another group or party are left alone.")
+    val scope: DespawnScope = DespawnScope.ALL,
 ) : ActionEntry {
     override fun ActionTrigger.execute() {
         val mob = MythicBukkit.inst().mobManager.getMythicMob(mobName.get(player, context).parsePlaceholders(player))
         if (!mob.isPresent) return
 
+        val triggerId = player.uniqueId
         Dispatchers.Sync.launch {
             MythicBukkit.inst().mobManager.activeMobs.removeIf {
-                if (it.type == mob.get()) {
-                    it.entity.remove()
-                    return@removeIf true
+                if (it.type != mob.get()) return@removeIf false
+                val entity = it.entity.bukkitEntity
+                if (!scope.removes(MythicMobVisibilityService.allowedViewers(entity.uniqueId), triggerId)) {
+                    return@removeIf false
                 }
-                false
+                entity.remove()
+                true
             }
         }
     }

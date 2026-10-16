@@ -19,6 +19,69 @@
 
 ---
 
+## 🛡️ Mobs visible to some players only
+
+`spawn_mythicmobs_mob` and `mythic_spawner` can hide the mobs they spawn from the players who should not take part (an arena fight where only the players who meet some criteria see, are targeted by and are hurt by the mobs).
+
+**Who may see a mob.** Candidates come from one source, then `visibilityCriteria` (Typewriter criteria such as facts, checked per player) narrow them down:
+
+| Source | When |
+|---|---|
+| the triggering player only | `onlyVisibleForPlayer` (spawn action) / `onlyVisibleForNearby` (spawner) |
+| the online members of the triggering player's group | `visibilityGroup` is set (wins over the flag above; a player outside the group falls back to themselves) |
+| every player of the mob's world | neither is set |
+
+With no group, no flag and no criteria the mob is unrestricted, exactly as before.
+
+**Live, not frozen.** The allowed set is re-evaluated every `visibilityRefreshInterval` (default 1 s, minimum 250 ms in practice) and the mob is only shown or hidden for the players whose state changed. A player who stops meeting the criteria loses the mob, and a mob aimed at them loses its target. The rule is stored in the mob (entry id, group id, triggering player) and rebuilt when its chunk loads or after a restart; the entry is read again on each pass, so editing it applies to living mobs. Mobs saved by older versions keep their fixed player list. A group is now followed live even with empty criteria (it used to be frozen at the spawn).
+
+**What is blocked** between a restricted mob and a player it is hidden from: targeting, damage in both directions (read from the damage source, so projectiles and skill damage that name their cause are covered), ignition, projectiles (they pass through), right-click interaction, and the sounds and particles of the mob.
+
+**New fields**
+
+| Entry | Field | Default | Meaning |
+|---|---|---|---|
+| spawn action, spawner | `visibilityCriteria` | empty | criteria a player must meet, checked live |
+| spawn action, spawner | `visibilityRefreshInterval` | 1 s | re-check period |
+| spawn action, spawner | `collidable` | `true` | `false` removes collision and pushing for **everybody** |
+| spawn action | `abandonRange` | 0 (off) | blocks; the mob is removed when no allowed player stays within it |
+| spawn action | `abandonDelay` | 10 s | how long without an allowed player nearby before the removal |
+| despawn action | `scope` | `ALL` | `VISIBLE_TO_PLAYER` removes only the mobs of the type the triggering player may see |
+
+The editor pre-fills any new duration field with 1 s; a field absent from existing JSON takes the defaults above.
+
+**Skill effects that do not deal damage** (potions, throws, ignite, teleports...) cannot be traced to a player by the extension. Add the MythicMobs target condition `twvisible` (alias `typewritervisible`), true when the target is allowed to see the caster (a caster that is not restricted is seen by everybody):
+
+Inline, as a condition of the targeter (MythicMobs needs the two spaces after `[` and the one before `]`):
+
+```yaml
+Skills:
+- potion{type=SLOW;duration=100} @PlayersInRadius{r=10;conditions=[  - twvisible true ]} ~onTimer:40
+```
+
+`?twvisible` at the end of the line does **not** work: MythicMobs checks `?` conditions on the caster, not on the targets.
+
+Or in a metaskill, whose own lines take no targeter (they run on each target that passed):
+
+```yaml
+# Mobs file
+Skills:
+- skill{s=ArenaBossSlow} @PlayersInRadius{r=10} ~onTimer:40
+
+# Skills file
+ArenaBossSlow:
+  TargetConditions:
+  - twvisible
+  Skills:
+  - potion{type=SLOW;duration=100}
+```
+
+`twvisible false` in the targeter is the negation (only the players who may **not** see the caster). MythicMobs reads its files before Typewriter loads, so when `twvisible` appears in them the extension runs `/mm reload` once at startup. After a Typewriter reload, the condition keeps working; if Typewriter is stopped, it lets every target through and logs one warning asking for `/mm reload`.
+
+**Limits.** Skill damage or effects that do not name the mob as their cause are not filtered by the damage rule. The packet filter locates sounds and particles by position, so an effect played far from the mob is not hidden.
+
+---
+
 ## 📦 Entries
 
 | Category | Entries |

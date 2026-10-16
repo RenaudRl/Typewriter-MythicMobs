@@ -17,10 +17,11 @@ dependencies {
     compileOnly("com.typewritermc:QuestExtension:0.9.0")
     compileOnly("com.typewritermc:BasicExtension:0.9.0")
     testImplementation(kotlin("test"))
+    testImplementation("io.lumine:Mythic-Dist:5.11.2")
 }
 
 group = "btcrenaud"
-version = "0.0.11"
+version = "0.0.12"
 
 base {
     archivesName.set("MythicMobsExtension")

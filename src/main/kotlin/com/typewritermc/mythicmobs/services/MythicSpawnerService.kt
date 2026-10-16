@@ -238,48 +238,17 @@ object MythicSpawnerService : Initializable, KoinComponent {
                 continue
             }
 
-            // Resolve visibility targets for this spawner
-            val visiblePlayers: List<Player>? = resolveVisibility(entry, player)
-
             logger.info("[MythicSpawner] Spawning $spawnCount x ${entry.mobType} from entry ${entry.id}")
             repeat(spawnCount) {
                 val pt = activeRegion.randomSpawnPoint()
                 val spawnLoc = org.bukkit.Location(player.world, pt.x, pt.y, pt.z)
                 mmInfo.spawn(BukkitAdapter.adapt(spawnLoc), 1.0, SpawnReason.SPAWNER) { entity ->
-                    if (visiblePlayers != null) {
-                        entity.isVisibleByDefault = false
-                        visiblePlayers.forEach { p -> p.showEntity(plugin, entity) }
-                        MythicMobVisibilityService.setVisibleOnlyTo(entity, visiblePlayers)
-                    }
+                    MythicMobVisibilityRules.bind(entity, entry, player, entry.onlyVisibleForNearby)
                 }
             }
             
             lastSpawnTimes[uniqueKey] = currentTime
         }
-    }
-
-    /**
-     * Resolves the visibility targets for a spawner entry.
-     * @return list of visible players if restricted, null if unrestricted
-     */
-    private fun resolveVisibility(entry: MythicSpawnerEntry, triggerPlayer: Player): List<Player>? {
-        // Group-based visibility takes priority
-        val groupEntry = entry.visibilityGroup.get()
-        if (groupEntry != null) {
-            val group = groupEntry.group(triggerPlayer)
-            if (group != null && group.players.isNotEmpty()) {
-                return group.players
-            }
-            return listOf(triggerPlayer)
-        }
-
-        // Single-player visibility
-        if (entry.onlyVisibleForNearby) {
-            return listOf(triggerPlayer)
-        }
-
-        // No restriction
-        return null
     }
 }
 

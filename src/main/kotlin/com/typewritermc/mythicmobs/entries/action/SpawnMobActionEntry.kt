@@ -5,6 +5,7 @@ import com.typewritermc.core.entries.Ref
 import com.typewritermc.core.entries.emptyRef
 import com.typewritermc.core.extension.annotations.Entry
 import com.typewritermc.core.extension.annotations.Help
+import com.typewritermc.core.extension.annotations.Min
 import com.typewritermc.core.extension.annotations.Placeholder
 import com.typewritermc.core.extension.annotations.WithRotation
 import com.typewritermc.core.utils.point.Position
@@ -17,15 +18,15 @@ import com.typewritermc.engine.paper.entry.entries.ConstVar
 import com.typewritermc.engine.paper.entry.entries.GroupEntry
 import com.typewritermc.engine.paper.entry.entries.Var
 import com.typewritermc.engine.paper.extensions.placeholderapi.parsePlaceholders
-import com.typewritermc.engine.paper.plugin
 import com.typewritermc.engine.paper.utils.toBukkitLocation
 import com.typewritermc.mythicmobs.FoliaScheduler
-import com.typewritermc.mythicmobs.services.MythicMobVisibilityService
+import com.typewritermc.mythicmobs.entries.MobVisibilityEntry
+import com.typewritermc.mythicmobs.entries.VisibilitySettings
+import com.typewritermc.mythicmobs.services.MythicMobVisibilityRules
 import io.lumine.mythic.api.mobs.entities.SpawnReason
 import io.lumine.mythic.bukkit.BukkitAdapter
 import io.lumine.mythic.bukkit.MythicBukkit
-import org.bukkit.Bukkit
-import org.bukkit.entity.Player
+import java.time.Duration
 
 @Entry("spawn_mythicmobs_mob", "Spawn a mob from MythicMobs", Colors.ORANGE, "fa6-solid:dragon")
 /**
@@ -46,65 +47,57 @@ class SpawnMobActionEntry(
     val level: Var<Double> = ConstVar(1.0),
     @Help("If true, the mob is visible only to the triggering player (single-player mode)")
     val onlyVisibleForPlayer: Boolean = false,
-    @Help("Optional group reference. If set, the mob is visible only to members of this group. Takes priority over onlyVisibleForPlayer.")
+    @Help("Optional group reference. If set, the mob is visible only to the members of the triggering player's group who are online, and the membership is re-checked live. Takes priority over onlyVisibleForPlayer.")
     val visibilityGroup: Ref<GroupEntry> = emptyRef(),
     @WithRotation
     val spawnLocation: Var<Position> = ConstVar(Position.ORIGIN),
-) : ActionEntry {
+    @Help("Criteria a player must meet to see the mob, be targeted by it and be hurt by it. They are re-checked live, so a player who stops (or starts) meeting them loses (or gets) the mob. Empty = no criteria. The mob can be seen by the triggering player only (onlyVisibleForPlayer), the living members of their group (visibilityGroup), or every player of the world when neither is set.")
+    val visibilityCriteria: List<Criteria> = emptyList(),
+    @Help("How often who can see the mob is re-checked. Only used when the mob is restricted by criteria, by a group or by the triggering player.")
+    @Min(0)
+    val visibilityRefreshInterval: Duration = Duration.ofSeconds(1),
+    @Help("If false, nobody collides with or is pushed by the mob, and players walk through it. This applies to every player, not only the ones who cannot see it.")
+    val collidable: Boolean = true,
+    @Help("The mob is removed when no player allowed to see it has been within this many blocks for the abandon delay. 0 = never removed.")
+    @Min(0)
+    val abandonRange: Double = 0.0,
+    @Help("How long the mob may stay without an allowed player within the abandon range before it is removed.")
+    @Min(0)
+    val abandonDelay: Duration = Duration.ofSeconds(10),
+) : ActionEntry, MobVisibilityEntry {
+
+    override fun visibilitySettings() = VisibilitySettings(
+        criteria = visibilityCriteria,
+        group = visibilityGroup,
+        refreshInterval = visibilityRefreshInterval,
+        collidable = collidable,
+        abandonRange = abandonRange,
+        abandonDelay = abandonDelay,
+    )
+
     override fun ActionTrigger.execute() {
         val mobManager = MythicBukkit.inst().mobManager
         val parsedMobName = mobName.get(player, context).parsePlaceholders(player)
         val mob = mobManager.getMythicMob(parsedMobName)
-        
+
         if (!mob.isPresent) return
 
         val location = spawnLocation.get(player, context).toBukkitLocation()
-        
-        // Resolve the visibility targets before scheduling
-        val visiblePlayers: List<Player>? = resolveVisiblePlayers(player)
+        val trigger = player
 
         // Use FoliaScheduler to spawn safely on the correct thread/region
         FoliaScheduler.runAtLocation(location) {
             try {
                 mob.get().spawn(
                     BukkitAdapter.adapt(location),
-                    level.get(player, context),
+                    level.get(trigger, context),
                     SpawnReason.OTHER
                 ) { entity ->
-                    if (visiblePlayers != null) {
-                        entity.isVisibleByDefault = false
-                        visiblePlayers.forEach { p -> p.showEntity(plugin, entity) }
-                        MythicMobVisibilityService.setVisibleOnlyTo(entity, visiblePlayers)
-                    }
+                    MythicMobVisibilityRules.bind(entity, this@SpawnMobActionEntry, trigger, onlyVisibleForPlayer)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
             }
         }
-    }
-
-    /**
-     * Resolves which players should see the mob.
-     * @return list of players if restricted, null if unrestricted (visible to all)
-     */
-    private fun resolveVisiblePlayers(triggerPlayer: Player): List<Player>? {
-        // Group-based visibility takes priority
-        val groupEntry = visibilityGroup.get()
-        if (groupEntry != null) {
-            val group = groupEntry.group(triggerPlayer)
-            if (group != null && group.players.isNotEmpty()) {
-                return group.players
-            }
-            // Group is set but player is not in any group — fall back to single player
-            return listOf(triggerPlayer)
-        }
-
-        // Single-player visibility
-        if (onlyVisibleForPlayer) {
-            return listOf(triggerPlayer)
-        }
-
-        // No restriction
-        return null
     }
 }

@@ -5,11 +5,13 @@ import com.typewritermc.core.entries.Ref
 import com.typewritermc.core.entries.emptyRef
 import com.typewritermc.core.extension.annotations.Entry
 import com.typewritermc.core.extension.annotations.Help
+import com.typewritermc.core.extension.annotations.Min
 import com.typewritermc.core.utils.point.Coordinate
 import com.typewritermc.engine.paper.entry.StaticEntry
 import com.typewritermc.engine.paper.entry.entries.GroupEntry
 import com.typewritermc.engine.paper.entry.entries.ReadableFactEntry
 import com.typewritermc.engine.paper.entry.Criteria
+import java.time.Duration
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -86,6 +88,26 @@ class MythicSpawnerEntry(
     @Help("If true, spawned mobs are visible only to the nearest player who triggered the spawn")
     val onlyVisibleForNearby: Boolean = false,
 
-    @Help("Optional group reference. If set, spawned mobs are visible only to members of this group. Takes priority over onlyVisibleForNearby.")
+    @Help("Optional group reference. If set, spawned mobs are visible only to the online members of the group of the player who triggered the spawn, and the membership is re-checked live. Takes priority over onlyVisibleForNearby.")
     val visibilityGroup: Ref<GroupEntry> = emptyRef(),
-) : StaticEntry
+
+    @Help("Criteria a player must meet to see the spawned mobs, be targeted by them and be hurt by them. They are re-checked live. Empty = no criteria. Not the same as the activation criteria above.")
+    val visibilityCriteria: List<Criteria> = emptyList(),
+
+    @Help("How often who can see the spawned mobs is re-checked. Only used when the mobs are restricted by criteria, by a group or by the triggering player.")
+    @Min(0)
+    val visibilityRefreshInterval: Duration = Duration.ofSeconds(1),
+
+    @Help("If false, nobody collides with or is pushed by the spawned mobs, and players walk through them. This applies to every player, not only the ones who cannot see them.")
+    val collidable: Boolean = true,
+) : StaticEntry, MobVisibilityEntry {
+
+    override fun visibilitySettings() = VisibilitySettings(
+        criteria = visibilityCriteria,
+        group = visibilityGroup,
+        refreshInterval = visibilityRefreshInterval,
+        collidable = collidable,
+        abandonRange = 0.0,
+        abandonDelay = Duration.ZERO,
+    )
+}
