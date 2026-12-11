@@ -21,7 +21,7 @@ dependencies {
 }
 
 group = "btcrenaud"
-version = "0.0.12"
+version = "0.1.0"
 
 base {
     archivesName.set("MythicMobsExtension")

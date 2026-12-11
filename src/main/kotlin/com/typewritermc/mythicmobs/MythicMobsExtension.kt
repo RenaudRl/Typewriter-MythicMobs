@@ -1,6 +1,7 @@
 package com.typewritermc.mythicmobs
 
 import com.typewritermc.core.extension.annotations.Singleton
+import com.typewritermc.mythicmobs.services.MythicMobLevelBonus
 import com.typewritermc.mythicmobs.services.MythicMobVisibilityGuard
 import com.typewritermc.mythicmobs.services.MythicMobVisibilityRules
 import com.typewritermc.mythicmobs.services.MythicMobVisibilityService
@@ -20,7 +21,7 @@ object MythicMobsExtension : Listener {
     val logger: Logger = Logger.getLogger("MythicMobsExtension")
 
     private val listeners: List<Listener> by lazy {
-        listOf(this, MythicMobVisibilityService, MythicMobVisibilityGuard, MythicMobVisibilityRules, VisibleToTargetConditionListener)
+        listOf(this, MythicMobVisibilityService, MythicMobVisibilityGuard, MythicMobVisibilityRules, VisibleToTargetConditionListener, MythicMobLevelBonus)
     }
 
     private var visibleBridge: BiPredicate<UUID, UUID>? = null
