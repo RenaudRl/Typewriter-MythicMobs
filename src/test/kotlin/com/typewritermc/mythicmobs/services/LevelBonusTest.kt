@@ -54,6 +54,32 @@ class LevelBonusTest {
     }
 
     @Test
+    fun `a non-finite player bonus is ignored without cancelling the others`() {
+        val broken = NearbyBonus(bonus = Double.NaN, distanceSquared = 1.0)
+        val infinite = NearbyBonus(bonus = Double.POSITIVE_INFINITY, distanceSquared = 1.0)
+        assertEquals(1.0, pickBonus(PlayerPick.HIGHEST, radius = 32.0, candidates = listOf(broken, infinite, near)))
+        assertEquals(1.0, pickBonus(PlayerPick.NEAREST, radius = 32.0, candidates = listOf(broken, near)))
+    }
+
+    @Test
+    fun `the final level is capped by the max level`() {
+        assertEquals(10.0, finalLevel(base = 8.0, totalBonus = 5.0, maxLevel = 10.0))
+        assertEquals(9.0, finalLevel(base = 8.0, totalBonus = 1.0, maxLevel = 10.0))
+    }
+
+    @Test
+    fun `the cap never lowers a level the mob already had`() {
+        assertEquals(20.0, finalLevel(base = 20.0, totalBonus = 1.0, maxLevel = 10.0))
+    }
+
+    @Test
+    fun `the smallest cap among the applying entries wins`() {
+        assertEquals(10.0, smallestCap(listOf(100.0, 10.0, 50.0)))
+        assertEquals(Double.POSITIVE_INFINITY, smallestCap(emptyList()))
+        assertEquals(5.0, finalLevel(base = 1.0, totalBonus = 50.0, maxLevel = smallestCap(listOf(100.0, 5.0))))
+    }
+
+    @Test
     fun `an empty filter covers everything`() {
         assertTrue(isListed(emptyList(), "SkeletonKing"))
     }

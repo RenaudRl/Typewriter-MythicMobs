@@ -26,7 +26,8 @@ internal fun isListed(allowed: List<String>, value: String): Boolean =
  * No player in range means no bonus (0).
  */
 internal fun pickBonus(pick: PlayerPick, radius: Double, candidates: List<NearbyBonus>): Double {
-    val inRange = candidates.filter { it.distanceSquared <= radius * radius }
+    // A non-finite bonus (a variable that resolved to NaN) is ignored, it must not cancel the other players.
+    val inRange = candidates.filter { it.distanceSquared <= radius * radius && it.bonus.isFinite() }
     val chosen = when (pick) {
         PlayerPick.HIGHEST -> inRange.maxOfOrNull { it.bonus }
         PlayerPick.NEAREST -> inRange.minByOrNull { it.distanceSquared }?.bonus
@@ -34,9 +35,14 @@ internal fun pickBonus(pick: PlayerPick, radius: Double, candidates: List<Nearby
     return chosen ?: 0.0
 }
 
+/** The smallest cap among the entries that apply to a mob, [Double.POSITIVE_INFINITY] when none applies. */
+internal fun smallestCap(caps: List<Double>): Double = caps.filter { !it.isNaN() }.minOrNull() ?: Double.POSITIVE_INFINITY
+
 /**
  * The level a mob spawns with once [totalBonus] is added to its [base] level. A zero or non-finite bonus
- * (a variable that resolved to NaN) leaves the level untouched; otherwise the result is at least [MIN_MOB_LEVEL].
+ * leaves the level untouched; otherwise the result is kept within [MIN_MOB_LEVEL] and [maxLevel].
  */
-internal fun finalLevel(base: Double, totalBonus: Double): Double =
-    if (totalBonus == 0.0 || !totalBonus.isFinite()) base else max(base + totalBonus, MIN_MOB_LEVEL)
+internal fun finalLevel(base: Double, totalBonus: Double, maxLevel: Double = Double.POSITIVE_INFINITY): Double =
+    if (totalBonus == 0.0 || !totalBonus.isFinite()) base
+    // The cap never lowers a level the mob already had (base above the cap keeps its base on a positive bonus).
+    else max(base + totalBonus, MIN_MOB_LEVEL).coerceAtMost(max(maxLevel, base).coerceAtLeast(MIN_MOB_LEVEL))

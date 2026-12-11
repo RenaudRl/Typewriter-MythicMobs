@@ -45,4 +45,8 @@ class MythicMobLevelBonusEntry(
 
     @Help("Criteria a player must meet to be taken into account. Empty = every player in range counts.")
     val criteria: List<Criteria> = emptyList(),
+
+    @Help("Highest level a mob can reach once the bonuses are added (never under 1). When several of these entries apply to a mob, the smallest cap among them is used. A mob that already has a higher level without any bonus keeps it.")
+    @Min(1)
+    val maxLevel: Double = 100.0,
 ) : StaticEntry
