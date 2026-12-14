@@ -11,13 +11,11 @@ import com.typewritermc.engine.paper.entry.entries.ActionTrigger
 import com.typewritermc.engine.paper.entry.entries.ConstVar
 import com.typewritermc.engine.paper.entry.entries.Var
 import com.typewritermc.engine.paper.logger
-import io.lumine.mythic.api.mobs.GenericCaster
-import io.lumine.mythic.bukkit.BukkitAdapter
+import com.typewritermc.core.utils.launch
+import com.typewritermc.engine.paper.utils.Sync
 import io.lumine.mythic.bukkit.MythicBukkit
-import io.lumine.mythic.core.skills.SkillMetadataImpl
-import io.lumine.mythic.core.skills.SkillTriggers
 import io.lumine.mythic.core.utils.MythicUtil
-import org.bukkit.entity.Player
+import kotlinx.coroutines.Dispatchers
 
 @Entry("execute_mythicmob_skill", "Executes a MythicMobs skill", Colors.RED, "fa6-solid:bolt-lightning")
 /**
@@ -37,25 +35,25 @@ class ExecuteSkillActionEntry(
 ) : ActionEntry {
     override fun ActionTrigger.execute() {
         val skillName = skillName.get(player, context)
-        val skill = MythicBukkit.inst().skillManager.getSkill(skillName).orElseGet {
-            throw IllegalArgumentException("Skill $skillName not found")
+        if (MythicBukkit.inst().skillManager.getSkill(skillName).isEmpty) {
+            logger.warning("Skill $skillName not found")
+            return
         }
-        val trigger = BukkitAdapter.adapt(player)
-        val caster = GenericCaster(trigger)
-
-        val skillMeta =
-            SkillMetadataImpl(SkillTriggers.API, caster, trigger)
-
-        if (skill.isUsable(skillMeta)) {
+        val player = player
+        // Actions run off the main thread: damage, potions or teleports from the skill fail there
+        // (creative players are skipped by those mechanics, which is why it only "worked" in creative).
+        Dispatchers.Sync.launch {
+            // castSkill checks isUsable itself with the player's Mythic profile as caster.
             MythicBukkit.inst().apiHelper.castSkill(
                 player,
                 skillName,
                 player,
                 player.location,
-                listOf(MythicUtil.getTargetedEntity(player)),
+                // No looked-at entity must give no target, not a null target.
+                listOfNotNull(MythicUtil.getTargetedEntity(player)),
                 null,
                 1f
             )
-        } else logger.warning("Skill $skillName is not usable at this time (cooldown, etc.)")
+        }
     }
 }

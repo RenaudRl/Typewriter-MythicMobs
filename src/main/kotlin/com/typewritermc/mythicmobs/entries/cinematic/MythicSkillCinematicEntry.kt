@@ -14,6 +14,9 @@ import io.lumine.mythic.bukkit.BukkitAdapter
 import io.lumine.mythic.bukkit.MythicBukkit
 import io.lumine.mythic.core.skills.SkillMetadataImpl
 import io.lumine.mythic.core.skills.SkillTriggers
+import com.typewritermc.core.utils.switchContext
+import com.typewritermc.engine.paper.utils.Sync
+import kotlinx.coroutines.Dispatchers
 import org.bukkit.entity.Player
 
 @Entry("mythicskill_cinematic", "Trigger a MythicSkill during a cinematic", Colors.PURPLE, "fa6-solid:bolt-lightning")
@@ -72,8 +75,11 @@ class SkillCinematicAction(
         val skillMeta =
             SkillMetadataImpl(SkillTriggers.API, caster, trigger)
 
-        if (skill.isUsable(skillMeta)) skill.execute(skillMeta)
-        else logger.warning("Skill ${segment.skillName} is not usable at this time (cooldown, etc.)")
+        // Skill mechanics touch the world (damage, potions...): run them on the main thread.
+        Dispatchers.Sync.switchContext {
+            if (skill.isUsable(skillMeta)) skill.execute(skillMeta)
+            else logger.warning("Skill $skillName is not usable at this time (cooldown, etc.)")
+        }
     }
 }
 
