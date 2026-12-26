@@ -99,7 +99,7 @@ Full field reference on the [wiki](https://docs.borntocraftstudio.net/extensions
 
 ## 🧩 Requirements
 
-- Typewriter engine `0.9.0-beta-177`, on **Paper**.
+- Typewriter engine `0.9.0-beta-178`, on **Paper**.
 - **MythicMobs** plugin (API 5.11.2 at build time).
 - Typewriter **Quest** extension.
 
